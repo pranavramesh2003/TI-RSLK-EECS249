@@ -92,6 +92,7 @@ policies, either expressed or implied, of the FreeBSD Project.
 #include "../inc/SSD1306.h"
 #include "../inc/SysTickInts.h"
 #include "../inc/Tachometer.h"
+#include "../inc/UART0.h"
 
 
 
@@ -101,22 +102,39 @@ const uint16_t HEIGHTDUTY[HEIGHTARRAYLEN] = {
  3000, 3093, 3186, 3279, 3372, 3466, 3559, 3652, 3745, 3838,
  3931, 4024, 4117, 4210, 4303, 4397, 4490, 4583, 4676, 4769,
  4862, 4955, 5048, 5141, 5234, 5328, 5421, 5514, 5607, 5700};
-int HeightIndex = 18;
+int HeightIndex = 0;
 #define TILTARRAYLEN 30
 // The full range of the arm tilt servo should be from 1200 �s (fully down) to 1900 �s (fully up).
 const uint16_t TILTDUTY[TILTARRAYLEN] = {
  3600, 3672, 3745, 3817, 3890, 3962, 4034, 4107, 4179, 4252,
  4324, 4397, 4469, 4541, 4614, 4686, 4759, 4831, 4903, 4976,
  5048, 5121, 5193, 5266, 5338, 5410, 5483, 5555, 5628, 5700};
-int TiltIndex = 9;
+int TiltIndex = 29;
 #define GRIPARRAYLEN 30
 // The full range of the gripper servo should be from about 500 �s (fully open) to 2400 �s (fully closed).
 const uint16_t GRIPDUTY[GRIPARRAYLEN] = {
  1500, 1697, 1893, 2090, 2286, 2483, 2679, 2876, 3072, 3269,
  3466, 3662, 3859, 4055, 4252, 4448, 4645, 4841, 5038, 5234,
  5431, 5628, 5824, 6021, 6217, 6414, 6610, 6807, 7003, 7200};
-int GripIndex = 3;
+int GripIndex = 0;
 uint32_t HeightADC, TiltADC, GripADC;
+
+//new
+// Calibrated arm poses
+#define HOME_POSE       0, 29, 0
+#define APPROACH_POSE  15, 14, 0
+#define GRASP_POSE     15, 14, 4
+#define CARRY_POSE     20, 26, 4
+
+// Arm states
+typedef enum {
+    ARM_IDLE,
+    ARM_HOLDING,
+    ARM_FAULT
+} ArmState;
+
+volatile ArmState armState = ARM_IDLE;
+//
 
 // Expect an approximately 1:1 correspondence between the servo position in milliseconds and the feedback voltage in millivolts.
 // So for example, the feedback voltage will be around 1.5 V at the position corresponding to 1.5 ms servo pulses.
@@ -159,7 +177,7 @@ uint16_t getactualgrip(void){
 }
 
 uint32_t Time = 0;               // increments system time every 100 ms
-enum RobotArmMode {
+volatile enum RobotArmMode {
   NONE,                          // initial/dummy mode
   MANUAL,                        // use bump switches to manipulate the arm to desired position
   DEMO,                          // automatically attempt to pick up, move, and drop an item
@@ -206,7 +224,7 @@ void SysTick_Handler(void){ // every 100ms
   Time = Time + 1;               // increment system time
 
   current = Bump_Read();
-  if(currentMode == MANUAL){
+  if(currentMode == MANUAL && armState == ARM_IDLE){ //NEW bump change
     if(((current&0x01) == 0x01) && ((previous&0x01) != 0x01)){
       if(HeightIndex > 0){
         HeightIndex = HeightIndex - 1;
@@ -293,7 +311,191 @@ void updatescreen(void){
   SSD1306_OutUDec(GripIndex);
   SSD1306_SetCursor(15, 3);
   SSD1306_OutUDec(getactualgrip());
+
+  // UART output: Arm Height
+  UART0_OutString("Height: ");
+  UART0_OutUDec(HeightIndex);
+  UART0_OutString(", PWM_us: ");
+  UART0_OutUDec(PWM_RobotArmGetDuty0()/3);
+
+  // UART output: Arm Tilt
+  UART0_OutString(" | Tilt: ");
+  UART0_OutUDec(TiltIndex);
+  UART0_OutString(", PWM_us: ");
+  UART0_OutUDec(PWM_RobotArmGetDuty1()/3);
+
+  // UART output: Gripper
+  UART0_OutString(" | Grip: ");
+  UART0_OutUDec(GripIndex);
+  UART0_OutString(", PWM_us: ");
+  UART0_OutUDec(PWM_RobotArmGetDuty2()/3);
+
+  UART0_OutString("\r\n");
+
 }
+
+// NEW
+int MoveArmTo(int targetH, int targetT, int targetG){
+
+    while((HeightIndex != targetH) ||
+          (TiltIndex != targetT) ||
+          (GripIndex != targetG)){
+
+        // Abort if any bump switch is pressed
+        if(Bump_Read() != 0){
+            return 0;
+        }
+
+        // Height
+        if(HeightIndex < targetH){
+            HeightIndex++;
+        }else if(HeightIndex > targetH){
+            HeightIndex--;
+        }
+
+        // Tilt
+        if(TiltIndex < targetT){
+            TiltIndex++;
+        }else if(TiltIndex > targetT){
+            TiltIndex--;
+        }
+
+        // Gripper
+        if(GripIndex < targetG){
+            GripIndex++;
+        }else if(GripIndex > targetG){
+            GripIndex--;
+        }
+
+        // Update PWM outputs
+        PWM_RobotArmDuty0(HEIGHTDUTY[HeightIndex]);
+        PWM_RobotArmDuty1(TILTDUTY[TiltIndex]);
+        PWM_RobotArmDuty2(GRIPDUTY[GripIndex]);
+
+        updatescreen();
+
+        Clock_Delay1ms(80);
+    }
+
+    return Bump_Read() == 0;
+}
+
+//NEW
+
+int ArmWait(uint32_t ms){
+    while(ms > 0){
+        if(Bump_Read() != 0){
+            return 0;
+        }
+
+        uint32_t step = (ms > 50) ? 50 : ms;
+        Clock_Delay1ms(step);
+        ms -= step;
+    }
+
+    return Bump_Read() == 0;
+}
+
+int AutoPickup(void){
+
+    if(armState != ARM_IDLE ||
+       HeightIndex != 0 ||
+       TiltIndex != 29 ||
+       GripIndex != 0){
+
+        UART0_OutString("ERR: NOT READY TO PICK\r\n");
+        return 0;
+    }
+
+    UART0_OutString("PICK START\r\n");
+
+    // Lower arm
+    if(!MoveArmTo(APPROACH_POSE))
+        goto aborted;
+
+    // Close gripper
+    if(!MoveArmTo(GRASP_POSE))
+        goto aborted;
+
+    if(!ArmWait(300))
+        goto aborted;
+
+    // Lift object
+    if(!MoveArmTo(CARRY_POSE))
+        goto aborted;
+
+    armState = ARM_HOLDING;
+
+    UART0_OutString("PICK DONE\r\n");
+    return 1;
+
+aborted:
+    armState = ARM_FAULT;
+    UART0_OutString("PICK ABORTED\r\n");
+    return 0;
+}
+
+int AutoPlace(void){
+
+    if(armState != ARM_HOLDING ||
+       HeightIndex != 20 ||
+       TiltIndex != 26 ||
+       GripIndex != 4){
+
+        UART0_OutString("ERR: NOT READY TO PLACE\r\n");
+        return 0;
+    }
+
+    UART0_OutString("PLACE START\r\n");
+
+    // Lower object
+    if(!MoveArmTo(GRASP_POSE))
+        goto aborted;
+
+    if(!ArmWait(500))
+        goto aborted;
+
+    // Release object
+    if(!MoveArmTo(APPROACH_POSE))
+        goto aborted;
+
+    if(!ArmWait(500))
+        goto aborted;
+
+    // Return home
+    if(!MoveArmTo(HOME_POSE))
+        goto aborted;
+
+    armState = ARM_IDLE;
+
+    UART0_OutString("PLACE DONE\r\n");
+    return 1;
+
+aborted:
+    armState = ARM_FAULT;
+    UART0_OutString("PLACE ABORTED\r\n");
+    return 0;
+}
+
+void AutoCycle(void){
+
+    if(!AutoPickup()){
+        return;
+    }
+
+    if(!ArmWait(2000)){
+        armState = ARM_FAULT;
+        UART0_OutString("CYCLE ABORTED\r\n");
+        return;
+    }
+
+    if(!AutoPlace()){
+        return;
+    }
+
+    UART0_OutString("CYCLE DONE\r\n");
+}
+//
 
 void main(void){
   int i;
@@ -301,6 +503,7 @@ void main(void){
   int32_t leftStepsInitial, rightStepsInitial;
   DisableInterrupts();
   Clock_Init48MHz();             // set system clock to 48 MHz
+  UART0_Init();                  // NEW: Initialize UART
   ADC0_InitSWTriggerCh21_22_23();// initialize channels 21,22,23
   PWM_RobotArmInit(60000, HEIGHTDUTY[HeightIndex], TILTDUTY[TiltIndex], GRIPDUTY[GripIndex]);
   LaunchPad_Init();
@@ -357,11 +560,70 @@ void main(void){
   P8->OUT &= ~0xE1;              // P8.7-P8.5 and P8.0 initially off
   SysTick_Init(4800000, 3);      // set up SysTick for 10 Hz interrupts
   EnableInterrupts();            // SysTick is priority 3
+
+  UART0_OutString("RobotArm Started\r\n");  // NEW
+
+
+  //NEW
   while(1){
-    if(currentMode == MANUAL){
-      updatescreen();
-      WaitForInterrupt();
-    }else if(currentMode == DEMO){
+      if(currentMode == MANUAL){
+
+          // Check for incoming UART command
+          if(EUSCI_A0->IFG & 0x01){
+
+              char cmd = (char)(EUSCI_A0->RXBUF);
+
+              if(cmd == 'P' || cmd == 'p' ||
+                 cmd == 'D' || cmd == 'd' ||
+                 cmd == 'C' || cmd == 'c'){
+
+                  currentMode = NONE;
+                  Motor_Stop();
+
+                  if(cmd == 'P' || cmd == 'p'){
+                      AutoPickup();
+                  }
+                  else if(cmd == 'D' || cmd == 'd'){
+                      AutoPlace();
+                  }
+                  else{
+                      AutoCycle();
+                  }
+
+                  while(Bump_Read() != 0){
+                      Clock_Delay1ms(50);
+                  }
+
+                  currentMode = MANUAL;
+              }
+              else if(cmd == 'Q' || cmd == 'q'){
+
+                  if(armState == ARM_IDLE){
+                      UART0_OutString("STATE: IDLE\r\n");
+                  }
+                  else if(armState == ARM_HOLDING){
+                      UART0_OutString("STATE: HOLDING\r\n");
+                  }
+                  else{
+                      UART0_OutString("STATE: FAULT\r\n");
+                  }
+              }
+              else if(cmd == 'M' || cmd == 'm'){
+
+                  if(armState == ARM_FAULT && Bump_Read() == 0){
+                      armState = ARM_IDLE;
+                      UART0_OutString("MANUAL RECOVERY ENABLED\r\n");
+                  }
+              }
+          }
+
+          updatescreen();
+          WaitForInterrupt();
+
+      }else if(currentMode == DEMO){
+      //
+
+
       Motor_Stop();
       SSD1306_SetCursor(0, 5);
       SSD1306_OutString("Demo: Press Bump SW.");

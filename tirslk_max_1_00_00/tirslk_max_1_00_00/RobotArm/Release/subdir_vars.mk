@@ -7,18 +7,18 @@ CMD_SRCS += \
 ../msp432p401r.cmd 
 
 C_SRCS += \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/ADC14.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Bump.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Clock.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/CortexM.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/LaunchPad.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Motor.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/PWM.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/ADC14.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Bump.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Clock.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/CortexM.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/LaunchPad.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Motor.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/PWM.c \
 ../RobotArmmain.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/SSD1306.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/SysTickInts.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/TA3InputCapture.c \
-/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Tachometer.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/SSD1306.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/SysTickInts.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/TA3InputCapture.c \
+/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Tachometer.c \
 ../startup_msp432p401r_ccs.c \
 ../system_msp432p401r.c 
 
@@ -87,18 +87,18 @@ C_DEPS__QUOTED += \
 "system_msp432p401r.d" 
 
 C_SRCS__QUOTED += \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/ADC14.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Bump.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Clock.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/CortexM.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/LaunchPad.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Motor.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/PWM.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/ADC14.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Bump.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Clock.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/CortexM.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/LaunchPad.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Motor.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/PWM.c" \
 "../RobotArmmain.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/SSD1306.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/SysTickInts.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/TA3InputCapture.c" \
-"/Users/pranav/Downloads/TI-RSLK/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Tachometer.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/SSD1306.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/SysTickInts.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/TA3InputCapture.c" \
+"/Users/tanghaoyuan/149_project/TI-RSLK-EECS249-main/tirslk_max_1_00_00/tirslk_max_1_00_00/inc/Tachometer.c" \
 "../startup_msp432p401r_ccs.c" \
 "../system_msp432p401r.c" 
 

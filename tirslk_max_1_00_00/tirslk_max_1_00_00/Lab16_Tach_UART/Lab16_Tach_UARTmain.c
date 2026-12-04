@@ -1,18 +1,34 @@
 // Lab16_Tach_UARTmain.c
 // Runs on MSP432
-// UART-controlled robot with 10 Hz real-time encoder odometry output.
+// Unified UART-controlled drive + 3-servo robot arm controller with 10 Hz
+// real-time encoder odometry output.
 // Listens non-blockingly to single-character control commands over UART0
 // (115,200 baud, 8N1) and transmits current (X, Y, Theta) + encoder steps
 // at 10 Hz in the format:
 //   X=0.0 cm, Y=12.3 cm, Th=90.0 deg, L=201, R=201
 //
-// UART Commands:
+// Drive UART Commands:
 //   F / f : Drive forward
 //   B / b : Drive backward
 //   L / l : Turn left in place (CCW)
 //   R / r : Turn right in place (CW)
 //   S / s : Stop motors
 //   Z / z : Zero/reset odometry to (0.0 cm, 0.0 cm, 90.0 deg [NORTH])
+//
+// Robot Arm UART Commands (from RobotArmmain.c):
+//   P / p : AutoPickup  (HOME -> APPROACH -> GRASP -> CARRY; emits PICK START / PICK DONE)
+//   D / d : AutoPlace   (CARRY -> GRASP -> APPROACH -> HOME; emits PLACE START / PLACE DONE)
+//   C / c : AutoCycle   (AutoPickup -> 2s wait -> AutoPlace; emits CYCLE DONE)
+//   Q / q : Query state (emits STATE: IDLE | HOLDING | FAULT)
+//   M / m : Manual fault recovery (if FAULT and bump switches released -> IDLE)
+//   H / h : Return arm smoothly to HOME_POSE and reset arm state to IDLE
+//
+// Timer Allocation (conflict-free):
+//   Timer A0 : Wheel drive PWM (P2.6 Right, P2.7 Left)
+//   Timer A1 : Arm Height (P2.4) & Tilt (P3.5) servo PWM
+//   Timer A2 : Arm Gripper (P5.7) servo PWM
+//   Timer A3 : Left/Right wheel tachometer input capture (P10.5, P10.4)
+//   SysTick  : 50 Hz (20 ms) odometry update + 10 Hz UART TX trigger
 //
 // Connections (TI-RSLK MAX v1.1):
 //   UART0 (USB VCP):      P1.2 UCA0RXD, P1.3 UCA0TXD
@@ -21,7 +37,8 @@
 //                         P10.4 Right A (TA3CCP0), P5.0 Right B
 //   Motors (Timer A0):    P2.7 Left PWM, P5.4 Left Dir, P3.7 Left nSLP
 //                         P2.6 Right PWM, P5.5 Right Dir, P3.6 Right nSLP
-//   Bump switches:        Port 4 (safety stop during motion)
+//   Robot Arm Servos:     P2.4 Height (TA1.1), P3.5 Tilt (TA1.2), P5.7 Grip (TA2.2)
+//   Bump switches:        Port 4 (safety stop during motion & arm sequences)
 
 #include <stdint.h>
 #include "msp.h"
@@ -29,9 +46,9 @@
 #include "../inc/Clock.h"
 #include "../inc/CortexM.h"
 #include "../inc/Motor.h"
+#include "../inc/PWM.h"
 #include "../inc/SSD1306_I2C.h"
 #include "../inc/Tachometer.h"
-#include "../inc/TimerA1.h"
 #include "../inc/UART0.h"
 #include "../inc/fixed.h"
 
@@ -50,12 +67,49 @@
 #define TURN_DUTY        2400    // in-place turn speed (~16%)
 #define CMD_TIMEOUT_MS   1500    // safety watchdog if host stops sending
 
-// Shared odometry state updated every 20 ms (50 Hz) by Timer A1 ISR
+// Servo duty cycle lookup tables (0.333 us units, 60000 = 20 ms period at 50 Hz)
+#define HEIGHTARRAYLEN 30
+static const uint16_t HEIGHTDUTY[HEIGHTARRAYLEN] = {
+ 3000, 3093, 3186, 3279, 3372, 3466, 3559, 3652, 3745, 3838,
+ 3931, 4024, 4117, 4210, 4303, 4397, 4490, 4583, 4676, 4769,
+ 4862, 4955, 5048, 5141, 5234, 5328, 5421, 5514, 5607, 5700};
+static int HeightIndex = 0;
+
+#define TILTARRAYLEN 30
+static const uint16_t TILTDUTY[TILTARRAYLEN] = {
+ 3600, 3672, 3745, 3817, 3890, 3962, 4034, 4107, 4179, 4252,
+ 4324, 4397, 4469, 4541, 4614, 4686, 4759, 4831, 4903, 4976,
+ 5048, 5121, 5193, 5266, 5338, 5410, 5483, 5555, 5628, 5700};
+static int TiltIndex = 29;
+
+#define GRIPARRAYLEN 30
+static const uint16_t GRIPDUTY[GRIPARRAYLEN] = {
+ 1500, 1697, 1893, 2090, 2286, 2483, 2679, 2876, 3072, 3269,
+ 3466, 3662, 3859, 4055, 4252, 4448, 4645, 4841, 5038, 5234,
+ 5431, 5628, 5824, 6021, 6217, 6414, 6610, 6807, 7003, 7200};
+static int GripIndex = 0;
+
+// Calibrated arm poses (HeightIndex, TiltIndex, GripIndex)
+#define HOME_POSE       0, 29, 0
+#define APPROACH_POSE  15, 14, 0
+#define GRASP_POSE     15, 14, 4
+#define CARRY_POSE     20, 26, 4
+
+typedef enum {
+  ARM_IDLE,
+  ARM_HOLDING,
+  ARM_FAULT
+} ArmState;
+
+static volatile ArmState armState = ARM_IDLE;
+
+// Shared odometry state updated every 20 ms (50 Hz) by SysTick ISR
 static volatile int32_t RobotX = 0;                 // 0.0001 cm
 static volatile int32_t RobotY = 0;                 // 0.0001 cm
 static volatile int32_t RobotTheta = ODOM_NORTH;    // [-8192, +8191]
 static volatile int32_t OdomLeftSteps = 0;
 static volatile int32_t OdomRightSteps = 0;
+static volatile uint8_t OdomTxPending = 0;
 
 static int32_t ZeroLeftSteps = 0;
 static int32_t ZeroRightSteps = 0;
@@ -95,6 +149,7 @@ static void ResetOdometry(void){
   RobotX = 0;
   RobotY = 0;
   RobotTheta = ODOM_NORTH;
+  OdomTxPending = 0;
   EndCritical(sr);
 }
 
@@ -112,9 +167,18 @@ static void UART0_OutSFix1(int32_t tenths){
   UART0_OutUDec(mag % 10U);
 }
 
-// Timer A1 periodic ISR (50 Hz / every 20 ms);
-// transmits X, Y, Theta, L, R over UART0 every 5th tick (10 Hz).
-static void UpdateOdometryISR(void){
+// Configure SysTick for 50 Hz (20 ms) periodic interrupts at priority 3
+static void OdometrySysTick_Init50Hz(void){
+  SysTick->CTRL = 0;
+  SysTick->LOAD = 960000 - 1;          // 48 MHz / 50 Hz = 960,000 cycles (20 ms)
+  SysTick->VAL = 0;
+  SCB->SHP[11] = (uint8_t)(3U << 5);   // priority 3 (lower than Timer A3 priority 2)
+  SysTick->CTRL = 0x00000007;          // enable with core clock and interrupts
+}
+
+// SysTick periodic ISR (50 Hz / every 20 ms);
+// flags 10 Hz UART TX for the main loop so UART0 bytes never interleave.
+void SysTick_Handler(void){
   static uint8_t uartDiv = 0;
   uint16_t lt, rt;
   enum TachDirection ld, rd;
@@ -151,17 +215,43 @@ static void UpdateOdometryISR(void){
   uartDiv++;
   if(uartDiv >= 5){
     uartDiv = 0;
-    UART0_OutString("X=");
-    UART0_OutSFix1(RobotX / 1000);
-    UART0_OutString(" cm, Y=");
-    UART0_OutSFix1(RobotY / 1000);
-    UART0_OutString(" cm, Th=");
-    UART0_OutSFix1((RobotTheta * 1800) / ODOM_PI);
-    UART0_OutString(" deg, L=");
-    UART0_OutSDec(relL);
-    UART0_OutString(", R=");
-    UART0_OutSDec(relR);
-    UART0_OutString("\r\n");
+    OdomTxPending = 1;
+  }
+}
+
+static void FlushOdomTx(void){
+  if(!OdomTxPending){
+    return;
+  }
+  OdomTxPending = 0;
+
+  long sr = StartCritical();
+  int32_t x = RobotX;
+  int32_t y = RobotY;
+  int32_t th = RobotTheta;
+  int32_t relL = OdomLeftSteps;
+  int32_t relR = OdomRightSteps;
+  EndCritical(sr);
+
+  UART0_OutString("X=");
+  UART0_OutSFix1(x / 1000);
+  UART0_OutString(" cm, Y=");
+  UART0_OutSFix1(y / 1000);
+  UART0_OutString(" cm, Th=");
+  UART0_OutSFix1((th * 1800) / ODOM_PI);
+  UART0_OutString(" deg, L=");
+  UART0_OutSDec(relL);
+  UART0_OutString(", R=");
+  UART0_OutSDec(relR);
+  UART0_OutString("\r\n");
+}
+
+static void DelayMsAndServiceOdom(uint32_t ms){
+  while(ms > 0){
+    uint32_t step = (ms > 10U) ? 10U : ms;
+    Clock_Delay1ms(step);
+    ms -= step;
+    FlushOdomTx();
   }
 }
 
@@ -179,7 +269,7 @@ static void DisplayOLED(char *statusLine){
   EndCritical(sr);
 
   SSD1306_SetCursor(0, 0);
-  SSD1306_OutString("RSLK HITL Odom 10Hz  ");
+  SSD1306_OutString("RSLK Drive+Arm 10Hz  ");
   SSD1306_SetCursor(0, 1);
   SSD1306_OutString(statusLine);
   SSD1306_SetCursor(0, 2);
@@ -203,7 +293,144 @@ static void DisplayOLED(char *statusLine){
   SSD1306_OutSDec(ClampInt16(stepsR));
   SSD1306_OutString("        ");
   SSD1306_SetCursor(0, 7);
-  SSD1306_OutString("Cmd: F B L R S Z     ");
+  SSD1306_OutString("Cmd: FBLRSZ PDCQMH   ");
+}
+
+static int MoveArmTo(int targetH, int targetT, int targetG){
+  while((HeightIndex != targetH) ||
+        (TiltIndex != targetT) ||
+        (GripIndex != targetG)){
+    if(Bump_Read() != 0){
+      return 0;
+    }
+
+    if(HeightIndex < targetH){
+      HeightIndex++;
+    }else if(HeightIndex > targetH){
+      HeightIndex--;
+    }
+
+    if(TiltIndex < targetT){
+      TiltIndex++;
+    }else if(TiltIndex > targetT){
+      TiltIndex--;
+    }
+
+    if(GripIndex < targetG){
+      GripIndex++;
+    }else if(GripIndex > targetG){
+      GripIndex--;
+    }
+
+    PWM_RobotArmDuty0(HEIGHTDUTY[HeightIndex]);
+    PWM_RobotArmDuty1(TILTDUTY[TiltIndex]);
+    PWM_RobotArmDuty2(GRIPDUTY[GripIndex]);
+
+    DelayMsAndServiceOdom(80);
+  }
+  return Bump_Read() == 0;
+}
+
+static int ArmWait(uint32_t ms){
+  while(ms > 0){
+    if(Bump_Read() != 0){
+      return 0;
+    }
+    uint32_t step = (ms > 50U) ? 50U : ms;
+    DelayMsAndServiceOdom(step);
+    ms -= step;
+  }
+  return Bump_Read() == 0;
+}
+
+static int AutoPickup(void){
+  if(armState != ARM_IDLE ||
+     HeightIndex != 0 ||
+     TiltIndex != 29 ||
+     GripIndex != 0){
+    UART0_OutString("ERR: NOT READY TO PICK\r\n");
+    return 0;
+  }
+
+  UART0_OutString("PICK START\r\n");
+  DisplayOLED("Status: Picking...   ");
+
+  if(!MoveArmTo(APPROACH_POSE))
+    goto aborted;
+  if(!MoveArmTo(GRASP_POSE))
+    goto aborted;
+  if(!ArmWait(300))
+    goto aborted;
+  if(!MoveArmTo(CARRY_POSE))
+    goto aborted;
+
+  armState = ARM_HOLDING;
+  UART0_OutString("PICK DONE\r\n");
+  return 1;
+
+aborted:
+  armState = ARM_FAULT;
+  UART0_OutString("PICK ABORTED\r\n");
+  return 0;
+}
+
+static int AutoPlace(void){
+  if(armState != ARM_HOLDING ||
+     HeightIndex != 20 ||
+     TiltIndex != 26 ||
+     GripIndex != 4){
+    UART0_OutString("ERR: NOT READY TO PLACE\r\n");
+    return 0;
+  }
+
+  UART0_OutString("PLACE START\r\n");
+  DisplayOLED("Status: Dropping...  ");
+
+  if(!MoveArmTo(GRASP_POSE))
+    goto aborted;
+  if(!ArmWait(500))
+    goto aborted;
+  if(!MoveArmTo(APPROACH_POSE))
+    goto aborted;
+  if(!ArmWait(500))
+    goto aborted;
+  if(!MoveArmTo(HOME_POSE))
+    goto aborted;
+
+  armState = ARM_IDLE;
+  UART0_OutString("PLACE DONE\r\n");
+  return 1;
+
+aborted:
+  armState = ARM_FAULT;
+  UART0_OutString("PLACE ABORTED\r\n");
+  return 0;
+}
+
+static void AutoCycle(void){
+  if(!AutoPickup()){
+    return;
+  }
+  if(!ArmWait(2000)){
+    armState = ARM_FAULT;
+    UART0_OutString("CYCLE ABORTED\r\n");
+    return;
+  }
+  if(!AutoPlace()){
+    return;
+  }
+  UART0_OutString("CYCLE DONE\r\n");
+}
+
+static void HomeArm(void){
+  DisplayOLED("Status: Homing Arm   ");
+  if(!MoveArmTo(HOME_POSE)){
+    armState = ARM_FAULT;
+    UART0_OutString("HOME ABORTED\r\n");
+    return;
+  }
+  armState = ARM_IDLE;
+  UART0_OutString("ARM HOME\r\n");
 }
 
 int main(void){
@@ -222,11 +449,10 @@ int main(void){
   Bump_Init();                             // Port 4 bump switches
   Motor_Init();                            // Timer A0 PWM + motor GPIO
   Motor_Stop();
+  PWM_RobotArmInit(60000, HEIGHTDUTY[HeightIndex], TILTDUTY[TiltIndex], GRIPDUTY[GripIndex]); // Timer A1/A2 50 Hz servos
   Tachometer_Init();                       // Timer A3 encoder capture
   ResetOdometry();
-  TimerA1_Init(&UpdateOdometryISR, 10000); // 50 Hz (20 ms); UART TX at 10 Hz
-  // Lower Timer A1 priority (3) below Timer A3 encoder capture (2)
-  NVIC->IP[2] = (NVIC->IP[2] & 0xFF00FFFF) | 0x00600000;
+  OdometrySysTick_Init50Hz();              // SysTick 50 Hz (20 ms); UART TX at 10 Hz
   EnableInterrupts();
 
   DisplayOLED(statusText);
@@ -266,6 +492,50 @@ int main(void){
         activeMs = 0;
         ResetOdometry();
         statusText = "Status: Reset (0,0)  ";
+      }else if((cmd == 'P') || (cmd == 'p')){
+        Motor_Stop();
+        moving = 0;
+        activeMs = 0;
+        if(AutoPickup()){
+          statusText = "Status: Holding      ";
+        }else if(armState == ARM_FAULT){
+          statusText = "Status: Arm Fault    ";
+        }
+      }else if((cmd == 'D') || (cmd == 'd')){
+        Motor_Stop();
+        moving = 0;
+        activeMs = 0;
+        if(AutoPlace()){
+          statusText = "Status: Place Done   ";
+        }else if(armState == ARM_FAULT){
+          statusText = "Status: Arm Fault    ";
+        }
+      }else if((cmd == 'C') || (cmd == 'c')){
+        Motor_Stop();
+        moving = 0;
+        activeMs = 0;
+        AutoCycle();
+        statusText = (armState == ARM_FAULT) ? "Status: Arm Fault    " : "Status: Cycle Done   ";
+      }else if((cmd == 'Q') || (cmd == 'q')){
+        if(armState == ARM_IDLE){
+          UART0_OutString("STATE: IDLE\r\n");
+        }else if(armState == ARM_HOLDING){
+          UART0_OutString("STATE: HOLDING\r\n");
+        }else{
+          UART0_OutString("STATE: FAULT\r\n");
+        }
+      }else if((cmd == 'M') || (cmd == 'm')){
+        if(armState == ARM_FAULT && Bump_Read() == 0){
+          armState = ARM_IDLE;
+          UART0_OutString("MANUAL RECOVERY ENABLED\r\n");
+          statusText = "Status: Arm Idle     ";
+        }
+      }else if((cmd == 'H') || (cmd == 'h')){
+        Motor_Stop();
+        moving = 0;
+        activeMs = 0;
+        HomeArm();
+        statusText = (armState == ARM_FAULT) ? "Status: Arm Fault    " : "Status: Arm Home     ";
       }
     }
 
@@ -287,6 +557,9 @@ int main(void){
         statusText = "Status: Timeout Stop ";
       }
     }
+
+    // Flush 10 Hz odometry UART line
+    FlushOdomTx();
 
     // Refresh I2C OLED at ~5 Hz (every 200 ms)
     oledMs += 10;
